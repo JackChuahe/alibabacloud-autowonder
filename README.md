@@ -65,6 +65,9 @@ Use the equivalent model name provided by the selected executor.
   </a>
 </p>
 
+For a local Docker Compose deployment, follow the
+[Local Deployment Quickstart](local-deploy-quickstart.md).
+
 Deployment details are in the
 [community runtime guide](docs/community/README.md) and the
 [Alibaba Cloud deployment Skill](skills/deploying-autowonder-on-alibaba-cloud/SKILL.md).
