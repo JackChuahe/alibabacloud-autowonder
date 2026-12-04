@@ -6,15 +6,15 @@ skill packages, task packages, and artifacts. The first build needs internet
 access to fetch the source, images, and build dependencies.
 
 This guide targets AutoWonder Community 1.4.1 at commit `20efe447` and the
-official `rustfs/rustfs:1.0.7` image. The full container build, startup, and
-attachment checks were verified on macOS arm64 with Docker Desktop 4.48 and
-Compose 2.40. [RustFS Docker documentation](https://docs.rustfs.com/en/installation/container/docker)
+official `rustfs/rustfs:1.0.7` image. [RustFS Docker documentation](https://docs.rustfs.com/en/installation/container/docker)
 
 ## 1. Get the source
 
-Use a macOS or Linux shell with Git, Docker, Docker Compose v2, OpenSSL, and
-curl. Leave enough free space in the Docker virtual disk for images, build
-dependencies, and tests. The container build supplies Java, Maven, and Node.js.
+Use a Linux, macOS, or WSL 2 shell with Git, Docker, Docker Compose v2,
+OpenSSL, and curl. Use a Docker Engine running Linux containers on x86-64
+(`linux/amd64`) or 64-bit ARM (`linux/arm64`). Leave enough free space where
+Docker stores its images and build cache. The build supplies Java, Maven,
+and Node.js.
 
 Clone into a new directory and run the remaining commands from the checkout
 root. Keep this directory in a persistent location if you plan to keep the
@@ -29,8 +29,8 @@ git switch --detach 20efe447b1dea5573a5ccac7f9678a179a41c378
 ## 2. Apply the local deployment patch
 
 The patch enables AutoWonder's built-in S3 backend, adds RustFS and an
-idempotent bucket initializer, and selects native platform images. Copy and
-run the complete block from the pinned checkout.
+idempotent bucket initializer, and supports native images on both platforms.
+Copy and run the complete block from the pinned checkout.
 
 <details>
 <summary>Local deployment patch</summary>
@@ -51,10 +51,10 @@ index 1c3bd7a..d8f83b2 100644
  RUN groupadd --system autowonder && \
      useradd --system --gid autowonder --home /app autowonder && \
 diff --git a/docs/community/application.env.example b/docs/community/application.env.example
-index d667335..d493236 100644
+index d667335..32dbe59 100644
 --- a/docs/community/application.env.example
 +++ b/docs/community/application.env.example
-@@ -1,15 +1,18 @@
+@@ -1,15 +1,16 @@
 -# REQUIRED: fill in these five before the first start. Attachments, skill
 -# packages and artifacts are stored in this bucket; there is no local fallback.
 -OSS_BUCKET=your-autowonder-bucket
@@ -75,17 +75,15 @@ index d667335..d493236 100644
 +S3_REGION=us-east-1
 +S3_ACCESS_KEY_ID=
 +S3_ACCESS_KEY_SECRET=
-+AUTOWONDER_S3_PORT=19000
++AUTOWONDER_S3_PORT=9000
 +S3_PUBLIC_ENDPOINT=http://127.0.0.1:${AUTOWONDER_S3_PORT}
-+# Host ports. Container-to-container addresses stay unchanged.
-+AUTOWONDER_MYSQL_PORT=13306
-+AUTOWONDER_REDIS_PORT=63790
++# Published AutoWonder port. MySQL and Redis use the Compose network only.
 +AUTOWONDER_APP_PORT=7001
 +MYSQL_ROOT_PASSWORD=
  SPRING_DATASOURCE_URL=jdbc:mysql://mysql:3306/autowonder?useUnicode=true&characterEncoding=utf-8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai
  SPRING_DATASOURCE_USERNAME=autowonder
  SPRING_DATASOURCE_PASSWORD=
-@@ -18,7 +21,7 @@ REDIS_PORT=6379
+@@ -18,7 +19,7 @@ REDIS_PORT=6379
  REDIS_PASSWORD=
  AUTOWONDER_SECRET_MASTER_KEY=
  AUTOWONDER_JWT_SECRET=
@@ -95,7 +93,7 @@ index d667335..d493236 100644
  # Only used when AUTOWONDER_SLS_ENABLED=true.
  AUTOWONDER_SLS_ENABLED=false
 diff --git a/docs/community/docker-compose.yml b/docs/community/docker-compose.yml
-index c575538..406d96e 100644
+index c575538..5769eae 100644
 --- a/docs/community/docker-compose.yml
 +++ b/docs/community/docker-compose.yml
 @@ -1,7 +1,6 @@
@@ -107,7 +105,7 @@ index c575538..406d96e 100644
  #   docs/community/build.sh                         # builds the image, upgrades the database, starts the stack
  #
  # .env (copied from application.env.example) is both the variable source for the
-@@ -11,20 +10,24 @@
+@@ -11,20 +10,23 @@
  # `docker compose down` keeps it, only deleting the directory drops it.
  # --wait is what makes `up` return once the server answers on 7001; without it
  # compose returns as soon as the containers are started.
@@ -123,6 +121,7 @@ index c575538..406d96e 100644
    mysql:
      image: mysql:8.0
 -    platform: linux/amd64
++    platform: ${DOCKER_DEFAULT_PLATFORM:-}
      environment:
        MYSQL_DATABASE: autowonder
        MYSQL_USER: autowonder
@@ -130,13 +129,12 @@ index c575538..406d96e 100644
 -      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-change-root-me}
 +      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Run docs/community/init-env.sh first}
        TZ: Asia/Shanghai
-     ports:
+-    ports:
 -      - "127.0.0.1:33060:3306"
-+      - "127.0.0.1:${AUTOWONDER_MYSQL_PORT:-13306}:3306"
      volumes:
        - ${AUTOWONDER_DATA_DIR:-./data}/mysql:/var/lib/mysql
        - ../autowonder-schema.sql:/docker-entrypoint-initdb.d/001-autowonder-schema.sql:ro
-@@ -35,7 +38,7 @@ services:
+@@ -35,7 +37,7 @@ services:
      # Over TCP: the temporary server that runs the init scripts only listens on
      # the socket, and upgrade-db.sh connects over TCP.
      healthcheck:
@@ -145,27 +143,29 @@ index c575538..406d96e 100644
        interval: 5s
        timeout: 5s
        retries: 30
-@@ -44,7 +47,7 @@ services:
+@@ -43,8 +45,7 @@ services:
+
    redis:
      image: redis:7-alpine
-     ports:
+-    ports:
 -      - "127.0.0.1:63790:6379"
-+      - "127.0.0.1:${AUTOWONDER_REDIS_PORT:-63790}:6379"
++    platform: ${DOCKER_DEFAULT_PLATFORM:-}
      healthcheck:
        test: ["CMD", "redis-cli", "ping"]
        interval: 5s
-@@ -52,6 +55,49 @@ services:
+@@ -52,6 +53,51 @@ services:
        retries: 30
      restart: unless-stopped
 
 +  rustfs:
 +    image: *rustfs-image
++    platform: ${DOCKER_DEFAULT_PLATFORM:-}
 +    environment:
 +      <<: *rustfs-credentials
 +      RUSTFS_ADDRESS: ":9000"
 +      RUSTFS_CONSOLE_ENABLE: "false"
 +    ports:
-+      - "127.0.0.1:${AUTOWONDER_S3_PORT:-19000}:9000"
++      - "127.0.0.1:${AUTOWONDER_S3_PORT:-9000}:9000"
 +    volumes:
 +      - rustfs-data:/data
 +    healthcheck:
@@ -177,6 +177,7 @@ index c575538..406d96e 100644
 +
 +  rustfs-init:
 +    image: *rustfs-image
++    platform: ${DOCKER_DEFAULT_PLATFORM:-}
 +    environment:
 +      <<: *rustfs-credentials
 +      S3_BUCKET: ${OSS_BUCKET:?Set OSS_BUCKET to the local bucket name}
@@ -204,15 +205,16 @@ index c575538..406d96e 100644
    autowonder:
      # Built from this checkout on first `up`. Once a published image exists, point
      # AUTOWONDER_IMAGE at it (or change the default) and `up` will pull instead.
-@@ -59,7 +105,6 @@ services:
+@@ -59,7 +105,7 @@ services:
      # different local image or docker.io. build.sh also tags each build with the
      # Git version; AUTOWONDER_IMAGE_TAG selects one of those to roll back to.
      image: ${AUTOWONDER_IMAGE:-localhost/autowonder-community:${AUTOWONDER_IMAGE_TAG:-local}}
 -    platform: linux/amd64
++    platform: ${DOCKER_DEFAULT_PLATFORM:-}
      build:
        context: ../..
        dockerfile: APP-META/docker-config/Dockerfile
-@@ -68,13 +113,18 @@ services:
+@@ -68,13 +114,18 @@ services:
      # SPRING_DATASOURCE_PASSWORD cannot give the two services different passwords.
      environment:
        SPRING_DATASOURCE_PASSWORD: ${SPRING_DATASOURCE_PASSWORD:?docs/community/.env not found or SPRING_DATASOURCE_PASSWORD unset. Run docs/community/init-env.sh first.}
@@ -232,19 +234,13 @@ index c575538..406d96e 100644
      # Without this, `up --wait` returns as soon as the container is running,
      # before Spring answers on 7001.
      healthcheck:
-@@ -84,3 +134,12 @@ services:
+@@ -84,3 +135,6 @@ services:
        retries: 60
        start_period: 10s
      restart: unless-stopped
 +
 +volumes:
 +  rustfs-data:
-+
-+networks:
-+  default:
-+    ipam:
-+      config:
-+        - subnet: ${AUTOWONDER_DOCKER_SUBNET:-10.231.174.0/24}
 diff --git a/docs/community/init-env.sh b/docs/community/init-env.sh
 index 7127713..f11a9ae 100755
 --- a/docs/community/init-env.sh
@@ -302,15 +298,22 @@ PATCH
 
 ## 3. Generate credentials
 
-Run these commands in the shell you will use for deployment. Compose gives
-exported shell values precedence over the project's `.env`, so clear any
-matching variables from a previous deployment first.
+Run these commands in the shell you will use for deployment. They clear stale
+configuration and select the native platform reported by the active Docker
+Engine. Run this block again if you switch Docker contexts. [Docker Compose platform selection](https://docs.docker.com/reference/compose-file/container-spec/#platform)
 
 ```bash
 unset DOCKER_DEFAULT_PLATFORM OSS_ENABLED OSS_BUCKET OSS_ARTIFACT_BUCKET \
   OSS_SKILL_BUCKET OSS_TASK_PKG_BUCKET OSS_BACKUP_BUCKET S3_ENABLED S3_ENDPOINT \
   S3_PUBLIC_ENDPOINT S3_REGION S3_ACCESS_KEY_ID S3_ACCESS_KEY_SECRET \
   MYSQL_ROOT_PASSWORD SPRING_DATASOURCE_PASSWORD
+
+docker_platform=$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}') || exit 1
+case "$docker_platform" in
+  linux/amd64|linux/arm64) export DOCKER_DEFAULT_PLATFORM="$docker_platform" ;;
+  *) printf 'This quickstart supports linux/amd64 and linux/arm64. Docker reported %s.\n' \
+         "$docker_platform" >&2; exit 1 ;;
+esac
 
 docs/community/init-env.sh
 docker compose -f docs/community/docker-compose.yml config -q
@@ -338,9 +341,11 @@ existing instance, change it in MySQL before updating `.env`.
 | `OSS_ENABLED` / `S3_ENABLED` | `false` / `true`. This selects the S3 backend. |
 | `OSS_BUCKET` | `autowonder-local`. AutoWonder shares this bucket name setting across backends. The `rustfs-init` service creates the private bucket on first startup and reuses it on later runs. |
 | `S3_ENDPOINT` | `http://rustfs:9000` for requests from the AutoWonder container. |
-| `S3_PUBLIC_ENDPOINT` | `http://127.0.0.1:19000` for download links and clients on the host. It follows `AUTOWONDER_S3_PORT`. |
+| `S3_PUBLIC_ENDPOINT` | `http://127.0.0.1:9000` for download links and clients on the host. It follows `AUTOWONDER_S3_PORT`. |
 | `S3_REGION` | `us-east-1` for signing S3 requests. |
-| AutoWonder, MySQL, Redis | `127.0.0.1:7001`, `127.0.0.1:13306`, and `127.0.0.1:63790`. Set the corresponding `AUTOWONDER_*_PORT` value in `.env` to resolve a host port conflict. |
+| AutoWonder | `http://127.0.0.1:7001`. It follows `AUTOWONDER_APP_PORT`. |
+| MySQL and Redis | `mysql:3306` and `redis:6379` on the Compose network. |
+| Compose network | Docker creates a private network and allocates its subnet. |
 
 To discover the published RustFS address after startup, run
 `docker compose -f docs/community/docker-compose.yml port rustfs 9000`. To
@@ -378,16 +383,18 @@ docker compose -f docs/community/docker-compose.yml up -d --no-build --wait
 ## 5. Verify the deployment
 
 ```bash
-curl --fail http://127.0.0.1:7001/checkpreload.htm
-curl --fail http://127.0.0.1:7001/api/integrations/capabilities
-curl --fail http://127.0.0.1:19000/health
+app_url="http://$(docker compose -f docs/community/docker-compose.yml port autowonder 7001)"
+s3_url="http://$(docker compose -f docs/community/docker-compose.yml port rustfs 9000)"
+curl --fail "$app_url/checkpreload.htm"
+curl --fail "$app_url/api/integrations/capabilities"
+curl --fail "$s3_url/health"
 ```
 
 The first probe returns `success`. The capabilities response reports
 `success: true` and `data.aoneEnabled: false`. The RustFS response reports
 `status: ok`.
 
-Open [the registration page](http://127.0.0.1:7001/register). The first account
+Open `/register` at the AutoWonder address shown above. The first account
 becomes the platform administrator. Sign in and create a workspace. To verify
 object storage, create a work item and upload a small Markdown attachment.
 Preview it, download it, and compare it with the original. The download URL
@@ -415,9 +422,10 @@ docker compose -f docs/community/docker-compose.yml logs -f autowonder rustfs
 
 | Symptom | What to check |
 | --- | --- |
-| A host port or Docker subnet is in use | Set the corresponding `AUTOWONDER_*_PORT` or `AUTOWONDER_DOCKER_SUBNET` in `.env`. To run multiple instances, use distinct project names, host ports, and subnets. Recreate the network with plain `down` and then `up -d --wait` after changing the subnet. |
-| `exec format error` on Apple silicon | Confirm the patch was applied and clear an inherited `DOCKER_DEFAULT_PLATFORM`. If needed, pull the native MySQL image with `docker pull --platform linux/arm64 mysql:8.0`. |
-| The build reports low temporary capacity or runs out of space | Check free space inside the Docker VM. If you build and run in separate Docker contexts, transfer the resulting image with `docker save` and `docker load`. The runtime context must be able to mount the checkout so MySQL can import the schema. |
+| A host port is in use | Set `AUTOWONDER_APP_PORT` or `AUTOWONDER_S3_PORT` in `.env`. For simultaneous deployments, assign each instance a distinct `COMPOSE_PROJECT_NAME` and distinct host ports. |
+| Docker cannot allocate a subnet | Check the Docker Engine's address pools, or configure the patched Compose file's default network to use an unused private subnet. Run plain `down` before `up -d --wait` when changing an existing project's subnet. [Docker network configuration](https://docs.docker.com/reference/compose-file/networks/#ipam) |
+| `exec format error` | Rerun the platform selection commands in step 3. If you reuse a prebuilt image, check that its platform matches the active Docker Engine. |
+| The build reports low temporary capacity or runs out of space | Check the storage available to the Docker Engine. With Docker Desktop, check the space available to its VM as well as the host filesystem. |
 | `rustfs-init` fails or upload reports an access-key or signature error | Check `docker compose -f docs/community/docker-compose.yml logs rustfs rustfs-init`. Confirm the application and RustFS receive the same generated key pair, the region is `us-east-1`, and no exported settings override `.env`. |
 | Upload works but a download times out | Check the published port and `S3_PUBLIC_ENDPOINT`, then request a fresh signed URL from AutoWonder. |
 | Pulls or package downloads time out | Check the Docker registry mirror and make sure the build container can reach the configured proxy. Retry `docs/community/build.sh`. |
