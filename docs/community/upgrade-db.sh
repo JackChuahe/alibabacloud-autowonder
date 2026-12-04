@@ -27,10 +27,14 @@ done
 [ -z "$restore" ] || [ -f "$restore" ] || die "backup not found: $restore"
 
 cd "$(dirname "$0")/../.."
+. docs/community/compose.sh
+start_server='docker compose -f docs/community/docker-compose.yml up -d --wait'
+if [ "${AUTOWONDER_DEPLOYMENT:-}" = local-s3 ]; then
+  start_server='docs/community/local-s3.sh up -d --wait'
+fi
 tmp_dir=$(mktemp -d)
 trap 'rm -rf "$tmp_dir"' EXIT
 plan="$tmp_dir/plan"
-compose() { docker compose -f docs/community/docker-compose.yml "$@"; }
 # The autowonder user is autowonder@% and cannot connect through the socket.
 db() {
   compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql --default-character-set=utf8mb4 --protocol=tcp -h127.0.0.1 --batch --skip-column-names -uautowonder autowonder'
@@ -114,7 +118,7 @@ SQL
   db_tables
   [ -z "$(comm -3 "$tmp_dir/schema-tables" "$tmp_dir/db-tables")" ] ||
     die "the restored database does not match the tables of $restore"
-  echo "Restored $restore. Start the image that matches it with AUTOWONDER_IMAGE_TAG=<tag> docker compose -f docs/community/docker-compose.yml up -d --wait"
+  echo "Restored $restore. Start the image that matches it with AUTOWONDER_IMAGE_TAG=<tag> $start_server"
   exit 0
 fi
 
@@ -217,4 +221,4 @@ hint="Report this database before upgrading it again."
 [ "$count" -eq 0 ] || hint="Restore the backup taken before this run and report the failed upgrade."
 missing_tables docs/autowonder-schema.sql | report_missing_tables docs/autowonder-schema.sql "$hint"
 [ "$count" -gt 0 ] || exit 0
-echo "Migrations applied. Start the server with docker compose -f docs/community/docker-compose.yml up -d --wait."
+echo "Migrations applied. Start the server with $start_server."

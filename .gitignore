@@ -86,6 +86,7 @@ docs/superpowers/
 
 # Local community deployment state (docs/community/docker-compose.yml): secrets and database files
 /docs/community/.env
+/docs/community/.env.local-s3*
 /docs/community/application.env
 /docs/community/data/
 # Database backups written by docs/community/upgrade-db.sh
